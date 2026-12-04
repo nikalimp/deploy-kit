@@ -110,6 +110,7 @@ jobs:
       primary: ${{ steps.plan.outputs.primary }}
       ftp_secret: ${{ steps.plan.outputs.ftp_secret }}
       ssh_secret: ${{ steps.plan.outputs.ssh_secret }}
+      rsync_checksum: ${{ steps.plan.outputs.rsync_checksum }}
       sha: ${{ steps.sha.outputs.sha }}
     steps:
       - uses: actions/checkout@v5
@@ -133,6 +134,7 @@ jobs:
             const fs=require("fs"), out=[], set=(k,v)=>out.push(`${k}=${v}`);
             const t=process.env.TARGET, secrets=JSON.parse(process.env.ALL||"{}"), has=n=>!!(secrets[n]||"").trim();
             let p={}; try{p=JSON.parse(fs.readFileSync(process.env.PJ,"utf8"))}catch{}
+            set("rsync_checksum",String(p.rsync_checksum===true));
             const T=p.targets&&typeof p.targets==="object"?p.targets:null, strip=u=>String(u||"").replace(/\/+$/,"");
             const legacy=()=>{set("mode","legacy");set("url",process.env.URL_IN);set("site_url","");set("aliases","");set("indexable","");set("primary","true");set("ftp_secret","FTP_DIR");set("ssh_secret","SITE_DIR");set("skipped","false");};
             if(!t) legacy();
@@ -323,6 +325,7 @@ jobs:
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           APP_PATH: ${{ inputs.app_path }}
           EXCLUDE: ${{ inputs.rsync_exclude }}
+          RSYNC_CHECKSUM: ${{ needs.plan.outputs.rsync_checksum }}
           OUT: ${{ inputs.out_dir }}
         run: |
           [ -z "$SSH_KEY" ] || [ -z "$SITE_DIR" ] && { echo "::warning::Нет SSH_KEY или папки цели для SSH — пробуем FTP"; exit 1; }
@@ -332,11 +335,18 @@ jobs:
           DEST="${SITE_DIR%/}/${APP_PATH}"
           EX=(--exclude '.well-known/' --exclude 'cgi-bin/' --exclude '.ftp-deploy-sync-state.json')
           for d in $EXCLUDE; do EX+=(--exclude "$d"); done
+          RSYNC_OPTIONS=()
+          if [ "$RSYNC_CHECKSUM" = true ]; then
+            RSYNC_OPTIONS+=(--checksum)
+          fi
           SSH="ssh -i $KEY -o ConnectTimeout=25 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15"
           for i in 1 2; do
             # --delete действует только внутри DEST: подпапки других приложений защищены --exclude
-            if rsync -az --delete --stats "${EX[@]}" --rsync-path="mkdir -p '$DEST' && rsync" -e "$SSH" "$OUT/" "$SSH_USER@$SSH_HOST:$DEST"; then
-              echo "::notice::Выкладка: SSH (rsync) → $DEST"; echo "- ✓ выкладка по SSH (rsync)" >> "$GITHUB_STEP_SUMMARY"; exit 0
+            started=$SECONDS
+            if rsync -az --delete --stats "${RSYNC_OPTIONS[@]}" "${EX[@]}" --rsync-path="mkdir -p '$DEST' && rsync" -e "$SSH" "$OUT/" "$SSH_USER@$SSH_HOST:$DEST"; then
+              echo "::notice::Выкладка: SSH (rsync) → $DEST"
+              echo "- ✓ Выкладка по SSH (rsync, checksum=$RSYNC_CHECKSUM, $((SECONDS - started)) с)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
             fi
             echo "SSH: попытка $i не прошла"; [ $i -lt 2 ] && sleep 20
           done

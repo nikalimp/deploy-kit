@@ -46,6 +46,7 @@ PR claude/* ─► check ─► автослияние ─► test: сборка
 - `ftp`, `s3` (Yandex Object Storage и любой S3), `manual-zip`, `tilda`. `ssh-rsync` — старое имя `ssh-ftp`.
 - Секреты и чек-лист нового проекта — «Хостинги — что проверено».
 - Монорепо: `site_dir`, `out_dir`, `app_path`, `rsync_exclude`.
+- `rsync_checksum: true` в `publish.json` включает сравнение содержимого файлов при выкладке по SSH. По умолчанию rsync сравнивает размер и время записи. Сводка GitHub Actions показывает режим и время успешной передачи.
 
 ## Автослияние (pr.yml)
 ```
