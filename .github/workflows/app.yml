@@ -240,14 +240,3 @@ jobs:
       - name: Health не прошёл
         if: steps.health.outcome == 'failure' && inputs.adapter != 'vps-compose'
         run: exit 1
-
-      - name: Сообщить Нику об ошибке
-        if: failure()
-        env:
-          T: ${{ secrets.NOTIFY_BOT_TOKEN }}
-          C: ${{ secrets.NOTIFY_CHAT_ID }}
-          A: ${{ inputs.adapter }}
-        run: |
-          [ -z "$T" ] && exit 0
-          curl -s "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" \
-            --data-urlencode text="❌ Выкладка сервиса упала ($A): ${GITHUB_REPOSITORY} — ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null

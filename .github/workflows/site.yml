@@ -90,7 +90,7 @@ on:
       TELEGRAPH_TOKEN: { required: false }   # не используется с 22.10.2026 (Instant View убран), оставлен для старых deploy.yml
       MAX_BOT_TOKEN: { required: false }
       MAX_CHAT_ID: { required: false }
-      NOTIFY_BOT_TOKEN: { required: false }  # бот Ника для сообщений об ошибках выкладки
+      NOTIFY_BOT_TOKEN: { required: false }  # Совместимость с прежними вызовами
       NOTIFY_CHAT_ID: { required: false }
 
 jobs:
@@ -159,16 +159,11 @@ jobs:
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT,out.join("\n")+"\n");
           '
-      - name: Сообщить Нику — нет секрета прода
+      - name: Отметить пропуск продакшена
         if: steps.plan.outputs.missing != ''
         env:
-          T: ${{ secrets.NOTIFY_BOT_TOKEN }}
-          C: ${{ secrets.NOTIFY_CHAT_ID }}
           MISSING: ${{ steps.plan.outputs.missing }}
-        run: |
-          [ -z "$T" ] && exit 0
-          curl -s "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" \
-            --data-urlencode text="⚠️ ${GITHUB_REPOSITORY}: прод не выложен — нет секрета $MISSING (папка прода). Тест обновлён. ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+        run: echo "::warning::Продакшен пропущен. Отсутствует секрет $MISSING для папки выкладки."
 
   deploy:
     needs: plan
@@ -552,19 +547,3 @@ jobs:
           done
           echo "::warning::Не удалось сохранить медиа и реестр каналов (content/media/channels.json) — следующий запуск может повторить посты"
           exit 1
-
-      - name: Сообщить Нику об ошибке
-        if: failure()
-        env:
-          T: ${{ secrets.NOTIFY_BOT_TOKEN }}
-          C: ${{ secrets.NOTIFY_CHAT_ID }}
-          TARGET: ${{ inputs.target }}
-        run: |
-          [ -z "$T" ] && exit 0
-          case "$TARGET" in
-            test) what="Тест не прошёл (выкладка или проверка) — прод не тронут";;
-            prod) what="Прод: выкладка или проверка не прошла";;
-            *)    what="Выкладка упала (SSH и FTP)";;
-          esac
-          curl -s "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" \
-            --data-urlencode text="❌ $what: ${GITHUB_REPOSITORY} ${TARGET_URL} — ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Сборка — артефакт site-build, план 3 — scripts/deploy-*.sh с Mac." >/dev/null
