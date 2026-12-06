@@ -230,6 +230,23 @@ jobs:
       - if: inputs.adapter != 'tilda'
         run: npm ci
 
+      - uses: actions/cache@v4
+        if: inputs.adapter != 'tilda'
+        with:
+          path: ${{ inputs.site_dir }}/public/og/tools
+          key: ${{ runner.os }}-og-tools-${{ hashFiles('Library/Tools/*.md', format('{0}/scripts/og-tools.mjs', inputs.site_dir)) }}
+          restore-keys: |
+            ${{ runner.os }}-og-tools-
+
+      - uses: actions/cache@v4
+        if: inputs.adapter != 'tilda'
+        with:
+          path: ${{ inputs.site_dir }}/.next/cache
+          key: ${{ runner.os }}-nextjs-${{ hashFiles(format('{0}/package-lock.json', inputs.site_dir)) }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-${{ hashFiles(format('{0}/package-lock.json', inputs.site_dir)) }}-
+            ${{ runner.os }}-nextjs-
+
       - name: Медиа статей (обложки, скриншоты, инфографика)
         if: inputs.adapter != 'tilda'
         run: |

@@ -39,19 +39,31 @@ const prodFail = fail; // блокирующее перед выкладкой (
 
 if (!fs.existsSync(OUT)) { console.error("Нет out/ — сначала npm run build"); process.exit(1); }
 
-// 1. TODO и заглушки в готовом сайте
-const files = (function walk(d) {
-  return fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
-    const p = path.join(d, e.name);
-    return e.isDirectory() ? (e.name === "_next" ? [] : walk(p)) : /\.(html|txt|xml)$/.test(e.name) ? [p] : [];
-  });
-})(OUT);
+// 1. TODO, заглушки и внешние шрифты — один проход по out/
 const todos = [];
-for (const f of files) {
-  const text = fs.readFileSync(f, "utf8");
-  const n = (text.match(/TODO/g) || []).length;
-  if (n) todos.push(`${path.relative(OUT, f)} (${n})`);
-}
+const extFonts = [];
+(function walkOut(d) {
+  for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    const p = path.join(d, e.name);
+    if (e.isDirectory()) {
+      walkOut(p);
+      continue;
+    }
+    const isHtml = e.name.endsWith(".html");
+    const isText = isHtml || e.name.endsWith(".txt") || e.name.endsWith(".xml");
+    const isCss = e.name.endsWith(".css");
+    if (!isText && !isCss) continue;
+    const text = fs.readFileSync(p, "utf8");
+    const inNext = p.includes(`${path.sep}_next${path.sep}`);
+    if (isText && !inNext) {
+      const n = (text.match(/TODO/g) || []).length;
+      if (n) todos.push(`${path.relative(OUT, p)} (${n})`);
+    }
+    if ((isHtml || isCss) && /fonts\.(googleapis|gstatic)\.com/.test(text)) {
+      extFonts.push(path.relative(OUT, p));
+    }
+  }
+})(OUT);
 if (todos.length) prodFail(`TODO в ${todos.length} файлах: ${todos.slice(0, 8).join(", ")}${todos.length > 8 ? " …" : ""}`);
 else ok("TODO нет");
 
@@ -93,23 +105,35 @@ const entries = [...sitemapXml.matchAll(/<url>([\s\S]*?)<\/url>/g)].map(([, u]) 
 const TITLE_MIN = 40, TITLE_MAX = 65, DESC_MIN = 120, DESC_MAX = 160; // длина вместе с названием бренда
 const unesc = (t) => t.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ");
 const idx = { noindex: [], canonical: [], thin: [], shortTitle: [], longTitle: [], desc: [] };
+const GLAV_OK = 7.5, GLAV_FAIL = 6.5;
+const glav = [];
+const glavSkip = new Set(localMod?.glavredSkip ?? []);
 for (const { loc } of entries) {
-  const file = path.join(OUT, decodeURI(new URL(loc).pathname), "index.html");
+  const p = new URL(loc).pathname;
+  const file = path.join(OUT, decodeURI(p), "index.html");
   if (!fs.existsSync(file)) { fail(`В sitemap есть ${loc}, а страницы нет`); continue; }
   const html = fs.readFileSync(file, "utf8");
   if (/<meta name="robots" content="[^"]*noindex/.test(html)) idx.noindex.push(loc);
   const canon = (html.match(/<link rel="canonical" href="([^"]+)"/) || [])[1];
   if (canon !== loc) idx.canonical.push(`${loc} → ${canon ?? "нет"}`);
-  const p = new URL(loc).pathname;
   const title = unesc((html.match(/<title>([^<]*)<\/title>/) || [])[1] ?? "");
   if (title.length < TITLE_MIN) idx.shortTitle.push(`${p} «${title}» (${title.length})`);
   if (title.length > TITLE_MAX) idx.longTitle.push(`${p} (${title.length})`);
   const desc = unesc((html.match(/<meta name="description" content="([^"]*)"/) || [])[1] ?? "");
   if (desc.length < DESC_MIN || desc.length > DESC_MAX) idx.desc.push(`${p} (${desc.length})`);
-  const main = (html.match(/<main[\s\S]*?<\/main>/) || [html])[0]
-    .replace(/<script[\s\S]*?<\/script>/g, " ").replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ");
-  const words = main.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
-  if (words < MIN_WORDS && !THIN_OK.includes(new URL(loc).pathname)) idx.thin.push(`${new URL(loc).pathname} (${words})`);
+  const rawMain = (html.match(/<main[\s\S]*?<\/main>/) || [""])[0];
+  const mainNoScripts = (rawMain || html).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, " ");
+  const words = mainNoScripts.replace(/<[^>]+>/g, " ").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  if (words < MIN_WORDS && !THIN_OK.includes(p)) idx.thin.push(`${p} (${words})`);
+  if (!glavSkip.has(p) && rawMain) {
+    const plainMain = rawMain
+      .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, " ")
+      .replace(/<\/(p|li|h[1-6]|dt|dd|td|th|summary|div)>|<br\s*\/?>/g, "\n")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;| |⁠/g, " ");
+    const r = glavred(plainMain);
+    if (r.words > 30 && r.score < GLAV_OK) glav.push({ p, score: r.score });
+  }
 }
 if (idx.noindex.length) fail(`В sitemap страницы с noindex: ${idx.noindex.join(", ")}`);
 if (idx.canonical.length) fail(`canonical не указывает на саму страницу: ${idx.canonical.slice(0, 5).join("; ")}`);
@@ -129,9 +153,6 @@ if (!fs.readdirSync(path.join(ROOT, "public")).some((f) => /^[a-f0-9]{32}\.txt$/
   const htBad = fs.existsSync(ht) && fs.readFileSync(ht, "utf8").split("\n").some((l) => !/^\s*#/.test(l) && /RewriteCond\s+%\{(HTTPS|SERVER_PORT)\}/i.test(l));
   if (htBad)
     fail("public/.htaccess: редирект на HTTPS по %{HTTPS}/%{SERVER_PORT} — за nginx REG.RU это бесконечный цикл; HTTPS включать галочкой в ISPmanager");
-  const extFonts = [];
-  const allOut = (function walkAll(d) { return fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walkAll(path.join(d, e.name)) : [path.join(d, e.name)]); })(OUT);
-  for (const f of allOut.filter((f) => /\.(html|css)$/.test(f))) if (/fonts\.(googleapis|gstatic)\.com/.test(fs.readFileSync(f, "utf8"))) extFonts.push(path.relative(OUT, f));
   if (extFonts.length) fail(`Google Fonts блокируются в РФ — шрифты только локально (@fontsource): ${extFonts.slice(0, 5).join(", ")}`);
   else if (!htBad) ok("Хостинг: .htaccess без цикла HTTPS, внешних шрифтов нет");
 }
@@ -187,20 +208,7 @@ if (fs.existsSync(path.join(ROOT, "specs", "00-transfer-audit.md"))) {
   if (!fs.existsSync(base) || !fs.readdirSync(base).length) warn("Перенос: нет базовой линии specs/reports/baseline/ (экспорт Метрики и запросов Вебмастера) — без неё мониторинг «до / после» невозможен; записать как долг в карточку клиента");
 }
 
-// 5. Главред по страницам из sitemap
-const GLAV_OK = 7.5, GLAV_FAIL = 6.5;
-const glav = [];
-const glavSkip = new Set(localMod?.glavredSkip ?? []);
-for (const { loc } of entries) {
-  if (glavSkip.has(new URL(loc).pathname)) continue;
-  const file = path.join(OUT, decodeURI(new URL(loc).pathname), "index.html");
-  if (!fs.existsSync(file)) continue;
-  const main = (fs.readFileSync(file, "utf8").match(/<main[\s\S]*?<\/main>/) || [""])[0]
-    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, " ")
-    .replace(/<\/(p|li|h[1-6]|dt|dd|td|th|summary|div)>|<br\s*\/?>/g, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;| |⁠/g, " ");
-  const r = glavred(main);
-  if (r.words > 30 && r.score < GLAV_OK) glav.push({ p: new URL(loc).pathname, score: r.score });
-}
+// 5. Главред по страницам из sitemap (посчитан в одном проходе с индексацией выше)
 const glavBad = glav.filter((g) => g.score < GLAV_FAIL);
 if (glavBad.length) prodFail(`Главред ниже ${GLAV_FAIL}: ${glavBad.map((g) => `${g.p} (${g.score})`).join(", ")} — node scripts/glavred.mjs <файл> покажет, что править`);
 const glavWarn = glav.filter((g) => g.score >= GLAV_FAIL);
