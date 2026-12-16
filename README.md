@@ -18,6 +18,7 @@ PR claude/* ─► check ─► автослияние ─► test: сборка
 - Проверка цели после выкладки: `/`, `sitemap.xml`, `robots.txt`, `llms.txt` — 200, несуществующая страница — 404, `noindex` есть на тесте и нет на проде.
 - FTP-логин и пароль общие (`FTP_HOST`, `FTP_USER`, `FTP_PASS`), папки разные: `FTP_DIR` (тест), `FTP_DIR_PROD` (прод). Нет секрета папки прода — прод пропускается, Нику — сообщение.
 - IndexNow, посты в каналы и PageSpeed идут с прода, а пока прода нет — с теста (IndexNow — только с индексируемой цели).
+- IndexNow: у каждого сайта свой ключ `public/<32 hex>.txt` (`node scripts/indexnow.mjs key`). Протокол требует файл ключа на том же домене, поэтому общий ключ на все сайты не работает. URL уходят в Яндекс и в `api.indexnow.org`, оттуда — в Bing.
 - Выходы `site.yml`: `skipped`, `sha` (собранный коммит — по нему выкладывается прод), `url`.
 - Повтор или откат прода — `templates/deploy-prod.yml` (workflow_dispatch «Deploy prod», вход `sha`).
 
@@ -38,7 +39,7 @@ PR claude/* ─► check ─► автослияние ─► test: сборка
 | `templates/app/compose.yml` | в проект: `deploy/compose.yml` (vps-compose) |
 | `templates/app/Dockerfile`, `health-route.ts` | в проект: Dockerfile Next.js standalone и `/api/health` |
 | `.github/workflows/queue.yml` + `shared/queue-publish.mjs` | в `nikalimp/deploy-kit`, вызов `@main` из `deploy.yml` проекта по будням (schedule): статья дня из плана (ready, дата ≤ сегодня) → блог → выкладка → каналы. Claude по будням не нужен |
-| `.github/workflows/data.yml` + `shared/gsc-report.mjs`, `shared/yandex-report.mjs` | в `nikalimp/deploy-kit`, вызов `@main` из `data.yml` проекта по субботам 11:04 (Бангкок): Search Console, Вебмастер, Метрика и лиды (цели Метрики, только числа) → `specs/reports/{gsc,yandex}/`. Только боевые сайты на своих доменах; поддомены `*.nikalimp.ru` пропускаются |
+| `.github/workflows/data.yml` + `shared/gsc-report.mjs`, `shared/yandex-report.mjs`, `shared/bing-report.mjs` | в `nikalimp/deploy-kit`, вызов `@main` из `data.yml` проекта по субботам 11:04 (Бангкок): Search Console, Вебмастер, Метрика, лиды (цели Метрики, только числа) и Bing Webmaster → `specs/reports/{gsc,yandex,bing}/`. Секреты — `GSC_SERVICE_ACCOUNT`, `YANDEX_OAUTH_TOKEN`, `BING_WEBMASTER_API_KEY`; нет секрета — шаг пропускается. Только боевые сайты на своих доменах; поддомены `*.nikalimp.ru` пропускаются |
 | `templates/data.yml`, `templates/deploy-queue.md` | в проект: `.github/workflows/data.yml`; как добавить очередь в `deploy.yml` |
 
 ## Адаптеры

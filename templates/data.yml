@@ -1,6 +1,6 @@
 # Данные недели для отчёта контент-завода и аудита — вызов deploy-kit/.github/workflows/data.yml.
 # Суббота 11:04 по Бангкоку, до задачи Claude «Неделя — все проекты» (12:34).
-# Секреты: GSC_SERVICE_ACCOUNT, YANDEX_OAUTH_TOKEN (нет — шаг пропускается с предупреждением).
+# Секреты: GSC_SERVICE_ACCOUNT, YANDEX_OAUTH_TOKEN, BING_WEBMASTER_API_KEY (нет — шаг пропускается с предупреждением).
 name: Data weekly
 on:
   schedule:
@@ -17,3 +17,4 @@ jobs:
     secrets:
       GSC_SERVICE_ACCOUNT: ${{ secrets.GSC_SERVICE_ACCOUNT }}
       YANDEX_OAUTH_TOKEN: ${{ secrets.YANDEX_OAUTH_TOKEN }}
+      BING_WEBMASTER_API_KEY: ${{ secrets.BING_WEBMASTER_API_KEY }}

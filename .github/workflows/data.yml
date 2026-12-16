@@ -1,10 +1,11 @@
 # deploy-kit — данные недели для отчёта (reusable workflow).
 # Проект вызывает его из своего .github/workflows/data.yml по субботам в 11:04 по Бангкоку — за полтора часа до задачи
 # Claude «Неделя — все проекты» (12:34), которая читает выгрузки и пишет отчёт.
-# Выгрузки: <reports_dir>/gsc/ДАТА.json (Search Console) и <reports_dir>/yandex/ДАТА.json (Вебмастер, Метрика, лиды —
-# цели Метрики, только числа). Папка specs на сайт не выкладывается.
+# Выгрузки: <reports_dir>/gsc/ДАТА.json (Search Console), <reports_dir>/yandex/ДАТА.json (Вебмастер, Метрика, лиды —
+# цели Метрики, только числа) и <reports_dir>/bing/ДАТА.json (Bing Webmaster). Папка specs на сайт не выкладывается.
 # Секреты проекта: GSC_SERVICE_ACCOUNT (JSON сервисного аккаунта, его почта — пользователь ресурса в Search Console),
-# YANDEX_OAUTH_TOKEN (приложение «NikitOS — отчёты сайтов», живёт год). Нет секрета — шаг пропускается с предупреждением.
+# YANDEX_OAUTH_TOKEN (приложение «NikitOS — отчёты сайтов», живёт год), BING_WEBMASTER_API_KEY (ключ API аккаунта Bing Webmaster).
+# Нет секрета — шаг пропускается с предупреждением.
 # Только боевые сайты на своих доменах: тестовые поддомены *.nikalimp.ru поисковикам не подключаем — выгрузка пропускается.
 name: data
 
@@ -18,6 +19,7 @@ on:
     secrets:
       GSC_SERVICE_ACCOUNT: { required: false }
       YANDEX_OAUTH_TOKEN: { required: false }
+      BING_WEBMASTER_API_KEY: { required: false }
 
 jobs:
   data:
@@ -32,7 +34,7 @@ jobs:
       - name: Только боевой домен
         id: prod
         run: |
-          case "$SITE_URL" in *.nikalimp.ru|*.nikalimp.ru/) echo "::notice::$SITE_URL — тестовый поддомен, Search Console и Яндекс не подключаем"; echo "ok=false" >> "$GITHUB_OUTPUT";; *) echo "ok=true" >> "$GITHUB_OUTPUT";; esac
+          case "$SITE_URL" in *.nikalimp.ru|*.nikalimp.ru/) echo "::notice::$SITE_URL — тестовый поддомен, Search Console, Яндекс и Bing не подключаем"; echo "ok=false" >> "$GITHUB_OUTPUT";; *) echo "ok=true" >> "$GITHUB_OUTPUT";; esac
       - uses: actions/checkout@v5
         if: steps.prod.outputs.ok == 'true'
         with: { ref: main }
@@ -41,7 +43,7 @@ jobs:
         with: { node-version: 22 }
       - name: Скрипты из deploy-kit
         if: steps.prod.outputs.ok == 'true'
-        run: for f in gsc-report.mjs yandex-report.mjs; do curl -fsSL --max-time 20 "https://raw.githubusercontent.com/nikalimp/deploy-kit/main/shared/$f" -o "/tmp/$f"; done
+        run: for f in gsc-report.mjs yandex-report.mjs bing-report.mjs; do curl -fsSL --max-time 20 "https://raw.githubusercontent.com/nikalimp/deploy-kit/main/shared/$f" -o "/tmp/$f"; done
       - name: Search Console
         if: steps.prod.outputs.ok == 'true'
         continue-on-error: true
@@ -58,6 +60,14 @@ jobs:
         run: |
           [ -n "$YANDEX_OAUTH_TOKEN" ] || { echo "::warning::Яндекс: нет секрета YANDEX_OAUTH_TOKEN"; exit 0; }
           node /tmp/yandex-report.mjs
+      - name: Bing Webmaster
+        if: steps.prod.outputs.ok == 'true'
+        continue-on-error: true
+        env:
+          BING_WEBMASTER_API_KEY: ${{ secrets.BING_WEBMASTER_API_KEY }}
+        run: |
+          [ -n "$BING_WEBMASTER_API_KEY" ] || { echo "::warning::Bing: нет секрета BING_WEBMASTER_API_KEY"; exit 0; }
+          node /tmp/bing-report.mjs
       - name: Сохранить в репозиторий
         if: steps.prod.outputs.ok == 'true'
         run: |
