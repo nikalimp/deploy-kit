@@ -53,13 +53,28 @@ for (const r of due) {
   const draft = P("drafts", slug), article = P("article", slug);
   if (existsSync(article) && !existsSync(draft)) { skipped.push({ slug, why: "статья уже в блоге — только статус" }); }
   else if (!existsSync(draft)) { skipped.push({ slug, why: `нет черновика ${draft.replace(root + "/", "")}` }); continue; }
-  else if (!DRY) {
-    let body = readFileSync(draft, "utf8");
-    // дата выхода — из плана (пропущенный день выходит своей датой)
-    body = body.replace(/^(---\n[\s\S]*?^date:\s*)["']?[0-9-]+["']?/m, `$1${date}`);
-    mkdirSync(dirname(article), { recursive: true });
-    writeFileSync(article, body);
-    unlinkSync(draft);
+  else {
+    const draftText = readFileSync(draft, "utf8");
+    const header = /^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/;
+    const dateField = /^date:[ \t]*["']?(\d{4}-\d\d-\d\d)["']?[ \t]*$/m;
+    const meta = draftText.match(header);
+    const original = existsSync(article) ? readFileSync(article, "utf8") : null;
+    const firstDate = original === null ? date : original.match(header)?.[1].match(dateField)?.[1];
+    if (!firstDate || !meta || !dateField.test(meta[1])) {
+      skipped.push({ slug, why: "не удалось проверить дату статьи" });
+      continue;
+    }
+    let fields = meta[1].replace(dateField, "date: " + firstDate);
+    if (original !== null) {
+      const updated = "updated: " + date;
+      fields = /^updated:/m.test(fields) ? fields.replace(/^updated:.*$/m, updated) : fields + "\n" + updated;
+    }
+    if (!DRY) {
+      const body = draftText.replace(header, (block) => block.replace(meta[1], () => fields));
+      mkdirSync(dirname(article), { recursive: true });
+      writeFileSync(article, body);
+      unlinkSync(draft);
+    }
   }
   r.cells[cStatus] = "published";
   lines[r.i] = "| " + r.cells.join(" | ") + " |";
