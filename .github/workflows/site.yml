@@ -41,6 +41,8 @@ on:
       media_brand:   { type: string, default: "content/factory/brand.json" }
       node_version:  { type: string, default: "22" }
       noindex:       { type: string, default: "" }         # устарело с 21.10.2026, не используется — оставлено, чтобы старые deploy.yml не падали
+      checked_prod_url: { type: string, default: "" } # только вместе с pr.yml в этом запуске
+      deploy_minutes: { type: number, default: 60 }
       build_command: { type: string, default: "" }         # пусто — npm run check, если он есть, иначе npm run build
       ref:           { type: string, default: "" }         # ветка для выкладки; из pr.yml после автослияния — main
       server_config: { type: string, default: "" }         # путь на сервере для настроек формы из секретов LEAD_*, напр. "api/config.php" (PHP-массив); добавь его в rsync_exclude
@@ -171,7 +173,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.skipped != 'true'
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 60 # первая заливка крупного раздела (1000+ новых страниц) по rsync идёт дольше 25 минут
+    timeout-minutes: ${{ inputs.deploy_minutes }} # первая заливка крупного раздела (1000+ новых страниц) по rsync идёт дольше 25 минут
     permissions:
       contents: write
     env:
@@ -286,8 +288,33 @@ jobs:
             if(k.length){require("fs").appendFileSync(".env.production.local",k.map(x=>x+"="+a[x]).join("\n")+"\n");console.log("::notice::Ключи сборки: "+k.join(", "));}
           '
 
+      - name: Сверить версию и цель с проверкой PR
+        id: checked
+        if: inputs.checked_prod_url != ''
+        env:
+          URL: ${{ inputs.checked_prod_url }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+          OUT: ${{ inputs.out_dir }}
+        run: |
+          [[ "$PR_SHA" =~ ^[a-f0-9]{40}$ && "$OUT" == out && "$SITE_TARGET" == prod && "$SITE_INDEXABLE" == true && "$SITE_URL" == "$URL" && "$TARGET_URL" == "$URL" ]] || exit 1
+          echo "name=checked-prod-$PR_SHA-$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+      # Имя содержит дерево всего репозитория. После squash меняется SHA коммита, но дерево обязано совпасть.
+      - uses: actions/download-artifact@v5
+        if: inputs.checked_prod_url != ''
+        with:
+          name: ${{ steps.checked.outputs.name }}
+          path: ${{ inputs.site_dir }}/out
+
+      - name: Добавить медиа, подготовленные после проверки
+        if: inputs.checked_prod_url != ''
+        run: |
+          test -s out/index.html
+          if [ -d public/blog ]; then mkdir -p out/blog; cp -R public/blog/. out/blog/; fi
+          echo "- ✓ Использован проверенный экспорт PR без повторной сборки" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Проверка и сборка
-        if: inputs.adapter != 'tilda'
+        if: inputs.adapter != 'tilda' && inputs.checked_prod_url == ''
         env:
           BUILD: ${{ inputs.build_command }}
           BUILD_ENV: ${{ secrets.BUILD_ENV }}
