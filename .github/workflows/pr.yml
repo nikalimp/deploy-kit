@@ -139,13 +139,13 @@ jobs:
           SHA: ${{ github.event.pull_request.head.sha }}
           METHOD: ${{ inputs.merge_method }}
           CHECKED_URL: ${{ inputs.checked_prod_url }}
-          BASE: ${{ github.base_ref }}
+          BASE_BRANCH: ${{ github.base_ref }}
         run: |
           R="$GITHUB_REPOSITORY"
           if [ -n "$CHECKED_URL" ]; then
-            base=$(gh api "repos/$R/commits/$BASE" --jq .sha)
+            base=$(gh api "repos/$R/commits/$BASE_BRANCH" --jq .sha)
             [[ "$(gh api "repos/$R/compare/$base...$SHA" --jq .behind_by)" == 0 ]] || {
-              echo "::error::Обновите ветку из $BASE перед слиянием"; exit 1; }
+              echo "::error::Обновите ветку из $BASE_BRANCH перед слиянием"; exit 1; }
           fi
           # sha — защита от гонки: пока шёл check, в ветку могли запушить ещё коммит
           gh api -X PUT "repos/$R/pulls/$N/merge" -f merge_method="$METHOD" -f sha="$SHA" >/dev/null
