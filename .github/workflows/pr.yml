@@ -20,10 +20,13 @@ on:
   workflow_call:
     inputs:
       site_dir:      { type: string, default: "." }         # папка приложения (монорепо: apps/site)
+      checked_prod_url: { type: string, default: "" } # один Next export для проверки и продакшена
       check_command: { type: string, default: "" }          # пусто — npm run check, если он есть, иначе npm run build
       node_version:  { type: string, default: "22" }
       manual_paths:  { type: string, default: "" }          # устарело с 2.0.0 (20.11.2026): апрува Ника нет, вход не используется — оставлен, чтобы старые pr.yml не падали
       merge_method:  { type: string, default: "squash" }    # squash | merge | rebase
+    secrets:
+      NEXT_PUBLIC_PSI_KEY: { required: false }
     outputs:
       merged:
         description: "true — PR слит, вызывающий workflow запускает выкладку"
@@ -47,6 +50,20 @@ jobs:
           cache: npm
           cache-dependency-path: ${{ inputs.site_dir }}/package-lock.json
       - run: npm ci
+      - name: Параметры проверяемой сборки
+        id: prod
+        if: inputs.checked_prod_url != '' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'claude/') && !github.event.pull_request.draft
+        env:
+          URL: ${{ inputs.checked_prod_url }}
+          PSI: ${{ secrets.NEXT_PUBLIC_PSI_KEY }}
+        run: |
+          [[ "$URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || exit 1
+          {
+            echo "SITE_URL=$URL"; echo "SITE_TARGET=prod"; echo "SITE_INDEXABLE=true"; echo "SITE_DEPLOY_URL=$URL"
+            echo "NEXT_PUBLIC_SITE_URL=$URL"; echo "NEXT_PUBLIC_SITE_TARGET=prod"; echo "NEXT_PUBLIC_SITE_INDEXABLE=true"
+          } >> "$GITHUB_ENV"
+          if [ -n "$PSI" ]; then printf 'NEXT_PUBLIC_PSI_KEY=%s\n' "$PSI" >> .env.production.local; fi
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ${{ inputs.site_dir }}/public/og/tools
@@ -90,6 +107,17 @@ jobs:
             echo "- ✓ npm run check" >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Сохранить проверенный экспорт
+        if: steps.prod.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: checked-prod-${{ github.event.pull_request.head.sha }}-${{ steps.prod.outputs.tree }}
+          path: ${{ inputs.site_dir }}/out
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
   merge:
     needs: check
     runs-on: ubuntu-24.04
@@ -110,8 +138,15 @@ jobs:
           N: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
           METHOD: ${{ inputs.merge_method }}
+          CHECKED_URL: ${{ inputs.checked_prod_url }}
+          BASE: ${{ github.base_ref }}
         run: |
           R="$GITHUB_REPOSITORY"
+          if [ -n "$CHECKED_URL" ]; then
+            base=$(gh api "repos/$R/commits/$BASE" --jq .sha)
+            [[ "$(gh api "repos/$R/compare/$base...$SHA" --jq .behind_by)" == 0 ]] || {
+              echo "::error::Обновите ветку из $BASE перед слиянием"; exit 1; }
+          fi
           # sha — защита от гонки: пока шёл check, в ветку могли запушить ещё коммит
           gh api -X PUT "repos/$R/pulls/$N/merge" -f merge_method="$METHOD" -f sha="$SHA" >/dev/null
           gh api -X DELETE "repos/$R/git/refs/heads/$GITHUB_HEAD_REF" >/dev/null || true
