@@ -41,6 +41,7 @@ on:
       media_brand:   { type: string, default: "content/factory/brand.json" }
       node_version:  { type: string, default: "22" }
       noindex:       { type: string, default: "" }         # устарело с 21.10.2026, не используется — оставлено, чтобы старые deploy.yml не падали
+      checked_head: { type: string, default: "" }
       checked_prod_url: { type: string, default: "" } # только вместе с pr.yml в этом запуске
       deploy_minutes: { type: number, default: 60 }
       build_command: { type: string, default: "" }         # пусто — npm run check, если он есть, иначе npm run build
@@ -293,10 +294,12 @@ jobs:
         if: inputs.checked_prod_url != ''
         env:
           URL: ${{ inputs.checked_prod_url }}
-          PR_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_SHA: ${{ inputs.checked_head || github.event.pull_request.head.sha }}
           OUT: ${{ inputs.out_dir }}
         run: |
-          [[ "$PR_SHA" =~ ^[a-f0-9]{40}$ && "$OUT" == out && "$SITE_TARGET" == prod && "$SITE_INDEXABLE" == true && "$SITE_URL" == "$URL" && "$TARGET_URL" == "$URL" ]] || exit 1
+          [[ "$PR_SHA" =~ ^[a-f0-9]{40}$ && "$OUT" == out && "$SITE_URL" == "$URL" ]] || exit 1
+          [[ ( "$SITE_TARGET" == prod && "$TARGET_URL" == "$URL" && "$SITE_INDEXABLE" =~ ^(true|false)$ ) ||
+             ( "$SITE_TARGET" == test && "$SITE_INDEXABLE" == false && "$TARGET_URL" == https://* ) ]] || exit 1
           echo "name=checked-prod-$PR_SHA-$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
 
       # Имя содержит дерево всего репозитория. После squash меняется SHA коммита, но дерево обязано совпасть.
@@ -357,6 +360,11 @@ jobs:
 
       # ── 1. SSH (rsync). REG.RU обрывает частые подключения с одного IP: без ssh-keyscan и пробного входа,
       #       ровно одно соединение на попытку. Не прошло — предупреждение и выход 1, дальше FTP.
+      - name: Исключить устаревший выпуск
+        if: inputs.checked_head != ''
+        run: |
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$(git rev-parse HEAD)" ]] || {
+            echo "::error::После слияния вышла новая версия. Старую выкладку остановили"; exit 1; }
       - name: Выкладка — SSH (rsync)
         id: ssh
         if: env.SSH_FIRST == 'true'
@@ -387,7 +395,7 @@ jobs:
           for i in 1 2; do
             # --delete действует только внутри DEST: подпапки других приложений защищены --exclude
             started=$SECONDS
-            if rsync -az --delete --stats "${RSYNC_OPTIONS[@]}" "${EX[@]}" --rsync-path="mkdir -p '$DEST' && rsync" -e "$SSH" "$OUT/" "$SSH_USER@$SSH_HOST:$DEST"; then
+            if rsync -az --delay-updates --delete-delay --stats "${RSYNC_OPTIONS[@]}" "${EX[@]}" --rsync-path="mkdir -p '$DEST' && rsync" -e "$SSH" "$OUT/" "$SSH_USER@$SSH_HOST:$DEST"; then
               echo "::notice::Выкладка: SSH (rsync) → $DEST"
               echo "- ✓ Выкладка по SSH (rsync, checksum=$RSYNC_CHECKSUM, $((SECONDS - started)) с)" >> "$GITHUB_STEP_SUMMARY"
               exit 0
@@ -562,8 +570,22 @@ jobs:
           if [ -f scripts/indexnow.mjs ]; then node scripts/indexnow.mjs submit || true; fi
 
       # Посты в каналы — один раз: с прода, а пока прода нет — с теста.
+      - name: Восстановить журнал анонсов
+        if: env.PRIMARY == 'true' && inputs.checked_head != ''
+        run: |
+          [ -f scripts/channels.mjs ] || exit 0
+          if git diff --quiet HEAD^ HEAD -- content/blog; then exit 0; fi
+          echo "PUBLISH_CHANNELS=true" >> "$GITHUB_ENV"
+          ref=refs/heads/automation/channel-state
+          state=$(git ls-remote origin "$ref")
+          if [ -n "$state" ]; then
+            git fetch --depth=1 origin "$ref"
+            mkdir -p content/media
+            git show FETCH_HEAD:channels.json > content/media/channels.json
+          fi
+
       - name: Telegram и Max
-        if: inputs.adapter != 'manual-zip' && inputs.adapter != 'tilda' && env.PRIMARY == 'true'
+        if: inputs.adapter != 'manual-zip' && inputs.adapter != 'tilda' && env.PUBLISH_CHANNELS == 'true'
         continue-on-error: true
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -575,29 +597,20 @@ jobs:
           [ -f scripts/channels.mjs ] || { echo "нет scripts/channels.mjs"; exit 0; }
           node scripts/channels.mjs --brand "$MEDIA_BRAND" || { echo "::warning::channels.mjs упал — посты в Telegram и Max не ушли"; exit 1; }
 
-      - name: Сохранить сгенерированные файлы
-        if: inputs.adapter != 'tilda'
-        continue-on-error: true
-        env:
-          REF: ${{ inputs.ref }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+      # Журнал отправок не является исходным кодом сайта. В main ничего не записываем.
+      - name: Сохранить журнал анонсов отдельно
+        if: env.PUBLISH_CHANNELS == 'true' && inputs.checked_head != ''
         run: |
-          git add public/blog content/media 2>/dev/null || true
-          if git diff --cached --quiet; then echo "Нечего сохранять"; exit 0; fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898699+github-actions[bot]@users.noreply.github.com"
-          git commit -m "медиа и каналы блога [skip ci]"
-          # --autostash: сборка меняет отслеживаемые файлы (отчёт geo-check за день, типограф) — без него pull --rebase
-          # отказывает, и реестр каналов не сохраняется: следующий запуск снова шлёт ту же статью в Telegram.
-          BR="${REF:-$GITHUB_REF_NAME}"
-          # прод выкладывается по коммиту (sha) — сохраняем в основную ветку
-          case "$BR" in *[!0-9a-f]*|"") ;; *) [ ${#BR} -ge 7 ] && BR="$DEFAULT_BRANCH";; esac
-          case "$BR" in */merge) BR="$DEFAULT_BRANCH";; esac
-          for _ in 1 2 3; do
-            if git pull --rebase --autostash -X theirs origin "$BR" && git push origin "HEAD:$BR"; then
-              echo "::notice::Сохранено в $BR: медиа и реестр каналов"; exit 0
-            fi
-            sleep 5
-          done
-          echo "::warning::Не удалось сохранить медиа и реестр каналов (content/media/channels.json) — следующий запуск может повторить посты"
-          exit 1
+          [ -f scripts/channels.mjs ] && [ -f content/media/channels.json ] || exit 0
+          ref=refs/heads/automation/channel-state
+          prev=$(git ls-remote origin "$ref" | cut -f1)
+          parents=()
+          if [ -n "$prev" ]; then
+            git fetch --depth=1 origin "$ref"
+            git show "$prev:channels.json" | cmp -s - content/media/channels.json && exit 0
+            parents=(-p "$prev")
+          fi
+          blob=$(git hash-object -w content/media/channels.json)
+          tree=$(printf '100644 blob %s\tchannels.json\n' "$blob" | git mktree)
+          rev=$(git -c user.name=github-actions -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$tree" "${parents[@]}" -m 'Состояние каналов')
+          git push origin "$rev:$ref"

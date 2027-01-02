@@ -1,50 +1,54 @@
-# deploy-kit — очередь публикации контент-завода (reusable workflow).
-# По будням проект вызывает его из своего deploy.yml (schedule) перед выкладкой: статьи дня из плана (status ready,
-# дата <= сегодня) переходят из черновиков в блог, план получает published, коммит — в main.
-# Пишет статьи субботняя задача Claude «Неделя — все проекты»; по будням Claude не нужен.
-# Выход published=true — вызывающий deploy.yml запускает выкладку (job site с ref: main): коммит через GITHUB_TOKEN
-# сам новых запусков не создаёт. Каналы (Telegram, Max) отправляет шаг «Telegram и Max» выкладки.
+# Очередь создаёт только PR. Выпуском занимается pr.yml.
 name: queue
-
 on:
   workflow_call:
     inputs:
-      config:     { type: string, default: "content/factory/content.config.json" }  # конфиг контент-завода в репозитории проекта
-      max:        { type: string, default: "2" }                                     # не больше статей за запуск (пропущенные дни)
-      runner:     { type: string, default: "ubuntu-24.04" }
-    outputs:
-      published:
-        value: ${{ jobs.queue.outputs.published }}
-      titles:
-        value: ${{ jobs.queue.outputs.titles }}
-
+      config: { type: string, default: "content/factory/content.config.json" }
+      max: { type: string, default: "2" }
+      runner: { type: string, default: "ubuntu-24.04" }
 jobs:
   queue:
     runs-on: ${{ inputs.runner }}
+    if: github.ref == 'refs/heads/main'
     timeout-minutes: 5
-    permissions: { contents: write }
-    outputs:
-      published: ${{ steps.q.outputs.published }}
-      titles: ${{ steps.q.outputs.titles }}
+    permissions: { contents: write, pull-requests: write, actions: write }
     steps:
       - uses: actions/checkout@v5
         with: { ref: main }
-      - name: Статьи дня из очереди
+      - name: Найти незавершённый выпуск
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh pr list --base main --state open --json number,headRefName,author --jq '[.[]|select(.author.login=="app/github-actions" or .author.login=="github-actions[bot]")|select(.headRefName|test("^claude/queue-[0-9]+$"))][0].number // empty')
+          echo "number=$n" >> "$GITHUB_OUTPUT"
+      - name: Подготовить статьи
+        if: steps.pending.outputs.number == ''
         id: q
         env:
           CFG: ${{ inputs.config }}
           MAX: ${{ inputs.max }}
         run: |
-          curl -fsSL --max-time 20 https://raw.githubusercontent.com/nikalimp/deploy-kit/main/shared/queue-publish.mjs -o /tmp/queue-publish.mjs
-          node /tmp/queue-publish.mjs "$CFG" --max "$MAX"
-      - name: Коммит
-        if: steps.q.outputs.published == 'true'
+          curl -fsSL --max-time 20 https://raw.githubusercontent.com/nikalimp/deploy-kit/0ec0cffafe59d03c0de49299bb99eaad061ccdc0/shared/queue-publish.mjs -o "$RUNNER_TEMP/queue-publish.mjs"
+          node "$RUNNER_TEMP/queue-publish.mjs" "$CFG" --max "$MAX"
+      - name: Открыть PR и запустить проверку
+        if: steps.q.outputs.published == 'true' || steps.pending.outputs.number != ''
         env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.pending.outputs.number }}
           TITLES: ${{ steps.q.outputs.titles }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898699+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "статья: $TITLES"
-          for _ in 1 2 3; do git pull --rebase -X theirs -q origin main && git push -q origin HEAD:main && exit 0; sleep 5; done
-          echo "::error::Очередь: не удалось сохранить коммит в main"; exit 1
+          if [ -z "$NUMBER" ]; then
+            branch="claude/queue-$GITHUB_RUN_ID"
+            git switch -c "$branch"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "статья: $TITLES"
+            git push origin "HEAD:refs/heads/$branch"
+            url=$(gh pr create --base main --head "$branch" --title "Выпуск статей из очереди" --body "$TITLES")
+            NUMBER=${url##*/}
+          fi
+          [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
+          gh workflow run pr.yml --ref main -f queue_pr="$NUMBER"
+          echo "Проверка PR #$NUMBER запущена" >> "$GITHUB_STEP_SUMMARY"

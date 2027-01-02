@@ -20,6 +20,7 @@ on:
   workflow_call:
     inputs:
       site_dir:      { type: string, default: "." }         # папка приложения (монорепо: apps/site)
+      checked_indexable: { type: boolean, default: true }
       checked_prod_url: { type: string, default: "" } # один Next export для проверки и продакшена
       check_command: { type: string, default: "" }          # пусто — npm run check, если он есть, иначе npm run build
       node_version:  { type: string, default: "22" }
@@ -28,6 +29,12 @@ on:
     secrets:
       NEXT_PUBLIC_PSI_KEY: { required: false }
     outputs:
+      head_sha:
+        description: Проверенный коммит
+        value: ${{ jobs.check.outputs.head_sha }}
+      merge_sha:
+        description: Коммит слияния
+        value: ${{ jobs.merge.outputs.merge_sha }}
       merged:
         description: "true — PR слит, вызывающий workflow запускает выкладку"
         value: ${{ jobs.merge.outputs.merged }}
@@ -38,12 +45,36 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      pull-requests: read
+    outputs:
+      head_sha: ${{ steps.source.outputs.sha }}
+      queue_branch: ${{ steps.source.outputs.branch }}
     defaults:
       run:
         working-directory: ${{ inputs.site_dir }}
     steps:
+      - name: Определить коммит PR
+        id: source
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.inputs.queue_pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
+            jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .user.login=="github-actions[bot]" and .state=="open" and (.draft|not)
+              and .head.repo.full_name==$repo and .base.ref=="main"
+              and (.head.ref|test("^claude/queue-[0-9]+$"))' <<< "$pr" >/dev/null
+            HEAD_SHA=$(jq -r .head.sha <<< "$pr")
+            echo "branch=$(jq -r .head.ref <<< "$pr")" >> "$GITHUB_OUTPUT"
+          fi
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
-        with: { ref: "${{ github.event.pull_request.head.sha }}" }
+        with: { ref: "${{ steps.source.outputs.sha }}", persist-credentials: false }
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ inputs.node_version }}
@@ -52,15 +83,16 @@ jobs:
       - run: npm ci
       - name: Параметры проверяемой сборки
         id: prod
-        if: inputs.checked_prod_url != '' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'claude/') && !github.event.pull_request.draft
+        if: inputs.checked_prod_url != '' && (steps.source.outputs.branch != '' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'claude/') && !github.event.pull_request.draft))
         env:
           URL: ${{ inputs.checked_prod_url }}
+          INDEXABLE: ${{ inputs.checked_indexable }}
           PSI: ${{ secrets.NEXT_PUBLIC_PSI_KEY }}
         run: |
           [[ "$URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || exit 1
           {
-            echo "SITE_URL=$URL"; echo "SITE_TARGET=prod"; echo "SITE_INDEXABLE=true"; echo "SITE_DEPLOY_URL=$URL"
-            echo "NEXT_PUBLIC_SITE_URL=$URL"; echo "NEXT_PUBLIC_SITE_TARGET=prod"; echo "NEXT_PUBLIC_SITE_INDEXABLE=true"
+            echo "SITE_URL=$URL"; echo "SITE_TARGET=prod"; echo "SITE_INDEXABLE=$INDEXABLE"; echo "SITE_DEPLOY_URL=$URL"
+            echo "NEXT_PUBLIC_SITE_URL=$URL"; echo "NEXT_PUBLIC_SITE_TARGET=prod"; echo "NEXT_PUBLIC_SITE_INDEXABLE=$INDEXABLE"
           } >> "$GITHUB_ENV"
           if [ -n "$PSI" ]; then printf 'NEXT_PUBLIC_PSI_KEY=%s\n' "$PSI" >> .env.production.local; fi
           echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
@@ -111,7 +143,7 @@ jobs:
         if: steps.prod.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: checked-prod-${{ github.event.pull_request.head.sha }}-${{ steps.prod.outputs.tree }}
+          name: checked-prod-${{ steps.source.outputs.sha }}-${{ steps.prod.outputs.tree }}
           path: ${{ inputs.site_dir }}/out
           include-hidden-files: true
           if-no-files-found: error
@@ -122,24 +154,27 @@ jobs:
     needs: check
     runs-on: ubuntu-24.04
     if: >-
-      startsWith(github.head_ref, 'claude/') &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      needs.check.outputs.queue_branch != '' ||
+      (startsWith(github.head_ref, 'claude/') && github.base_ref == 'main' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       !github.event.pull_request.draft)
     permissions:
       contents: write
       pull-requests: write
     outputs:
       merged: ${{ steps.merge.outputs.merged }}
+      merge_sha: ${{ steps.merge.outputs.merge_sha }}
     steps:
       - name: Слияние
         id: merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          N: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.pull_request.head.sha }}
+          N: ${{ github.event.pull_request.number || github.event.inputs.queue_pr }}
+          SHA: ${{ needs.check.outputs.head_sha }}
+          SOURCE_BRANCH: ${{ needs.check.outputs.queue_branch || github.head_ref }}
           METHOD: ${{ inputs.merge_method }}
           CHECKED_URL: ${{ inputs.checked_prod_url }}
-          BASE_BRANCH: ${{ github.base_ref }}
+          BASE_BRANCH: ${{ github.base_ref || 'main' }}
         run: |
           R="$GITHUB_REPOSITORY"
           if [ -n "$CHECKED_URL" ]; then
@@ -148,8 +183,10 @@ jobs:
               echo "::error::Обновите ветку из $BASE_BRANCH перед слиянием"; exit 1; }
           fi
           # sha — защита от гонки: пока шёл check, в ветку могли запушить ещё коммит
-          gh api -X PUT "repos/$R/pulls/$N/merge" -f merge_method="$METHOD" -f sha="$SHA" >/dev/null
-          gh api -X DELETE "repos/$R/git/refs/heads/$GITHUB_HEAD_REF" >/dev/null || true
+          merged_sha=$(gh api -X PUT "repos/$R/pulls/$N/merge" -f merge_method="$METHOD" -f sha="$SHA" --jq 'select(.merged) | .sha')
+          [[ "$merged_sha" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          echo "merge_sha=$merged_sha" >> "$GITHUB_OUTPUT"
+          gh api -X DELETE "repos/$R/git/refs/heads/$SOURCE_BRANCH" >/dev/null || true
           echo "::notice::PR #$N слит автоматически после зелёного check"
           echo "- ✓ PR #$N слит автоматически (check зелёный), дальше — выкладка" >> "$GITHUB_STEP_SUMMARY"
           echo "merged=true" >> "$GITHUB_OUTPUT"
